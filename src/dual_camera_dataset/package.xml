@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>dual_camera_dataset</name>
+  <version>0.1.0</version>
+  <description>ROS 2 node for dual USB camera publishing and episode recording.</description>
+  <maintainer email="u598104j@ecs.osaka-u.ac.jp">Haruto Nagai</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <depend>cv_bridge</depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <depend>rclpy</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_srvs</depend>
+
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
