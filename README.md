@@ -85,7 +85,7 @@ GUIを使わないなら、この手順は省略できます。
 ### 3. イメージをビルド
 
 ```bash
-docker compose -f compose.yaml build
+docker compose -f build
 ```
 
 このビルドで実行される内容:
@@ -98,13 +98,13 @@ docker compose -f compose.yaml build
 ### 4. ノードを起動
 
 ```bash
-docker compose -f compose.yaml up
+docker compose -f up
 ```
 
 バックグラウンドで起動する場合:
 
 ```bash
-docker compose -f compose.yaml up -d
+docker compose -f up -d
 ```
 
 ### 5. 別ターミナルでトピック確認
@@ -270,7 +270,7 @@ Ctrl+C
 バックグラウンド実行時:
 
 ```bash
-docker compose -f compose.yaml down
+docker compose -f down
 ```
 
 ## よくある確認ポイント
