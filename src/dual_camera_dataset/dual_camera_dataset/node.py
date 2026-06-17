@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import json
+import os
 import time
 from typing import Optional
 
+import cv2
 import rclpy
 from cv_bridge import CvBridge
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from .camera import UsbCameraCapture
@@ -36,6 +40,15 @@ class DualCameraRecorderNode(Node):
         self.declare_parameter("reconnect_interval_sec", 1.0)
         self.declare_parameter("image_format", "png")
         self.declare_parameter("episode_notes", "")
+        # Single-shot, index-named capture driven by the planner bridge. The
+        # bridge confirms the robot is settled, then publishes one capture
+        # request on capture_request_topic; we grab the latest frame pair, save
+        # it as <index>_cam1/_cam2, and echo a capture_done message back so the
+        # bridge can ack the planner. This is independent of the free-running
+        # start/stop episode recording above.
+        self.declare_parameter("capture_request_topic", "/one_planner_bridge/capture_request")
+        self.declare_parameter("capture_done_topic", "/one_planner_bridge/capture_done")
+        self.declare_parameter("capture_output_dir", "")
 
         width = int(self.get_parameter("camera_width").value)
         height = int(self.get_parameter("camera_height").value)
@@ -78,6 +91,15 @@ class DualCameraRecorderNode(Node):
 
         self.create_service(Trigger, "/start_episode", self._handle_start_episode)
         self.create_service(Trigger, "/stop_episode", self._handle_stop_episode)
+
+        capture_request_topic = str(self.get_parameter("capture_request_topic").value)
+        capture_done_topic = str(self.get_parameter("capture_done_topic").value)
+        self._capture_output_dir = str(self.get_parameter("capture_output_dir").value) \
+            or os.path.join(dataset_root, "policy_captures")
+        self._capture_done_pub = self.create_publisher(String, capture_done_topic, 10)
+        self._capture_request_sub = self.create_subscription(
+            String, capture_request_topic, self._on_capture_request, 10
+        )
 
         timer_period = 1.0 / publish_fps if publish_fps > 0.0 else 0.1
         self._timer = self.create_timer(timer_period, self._on_timer)
@@ -153,6 +175,63 @@ class DualCameraRecorderNode(Node):
             self.get_logger().warning("Writer queue is full; dropping frame pair")
             return
         self._last_recorded_pair = current_pair
+
+    def _on_capture_request(self, msg: String) -> None:
+        try:
+            req = json.loads(msg.data)
+        except (ValueError, TypeError):
+            self.get_logger().warning("capture_request: invalid JSON, ignoring")
+            return
+        index = req.get("sample_index", req.get("index"))
+        if index is None:
+            self.get_logger().warning("capture_request: missing index, ignoring")
+            return
+        out_dir = req.get("dir") or self._capture_output_dir
+        self._do_indexed_capture(int(index), str(out_dir), req.get("tag"))
+
+    def _do_indexed_capture(self, index: int, out_dir: str, tag: Optional[str]) -> None:
+        """Save the latest frame pair as <index>_cam1/_cam2 and echo capture_done.
+
+        camera0 -> _cam1, camera1 -> _cam2 (matches the one-side dataset naming).
+        On any failure publishes ok=false so the planner can skip this index.
+        """
+        cam0 = self._camera0.get_latest_frame()
+        cam1 = self._camera1.get_latest_frame()
+        done = {
+            "index": int(index),
+            "tag": tag,
+            "stamp_ns": self.get_clock().now().nanoseconds,
+            "ok": False,
+        }
+        if cam0 is None or cam1 is None:
+            done["error"] = "camera frame unavailable"
+            self.get_logger().warning(f"capture[{index}]: frame unavailable")
+            self._publish_capture_done(done)
+            return
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            ext = self._image_format
+            cam1_path = os.path.join(out_dir, f"{index:06d}_cam1.{ext}")
+            cam2_path = os.path.join(out_dir, f"{index:06d}_cam2.{ext}")
+            if not cv2.imwrite(cam1_path, cam0.image):
+                raise RuntimeError(f"cv2.imwrite failed: {cam1_path}")
+            if not cv2.imwrite(cam2_path, cam1.image):
+                raise RuntimeError(f"cv2.imwrite failed: {cam2_path}")
+            done.update(
+                ok=True,
+                cam1_path=cam1_path,
+                cam2_path=cam2_path,
+                cam0_timestamp=cam0.capture_time,
+                cam1_timestamp=cam1.capture_time,
+            )
+            self.get_logger().info(f"capture[{index}] -> {cam1_path}, {cam2_path}")
+        except Exception as exc:  # noqa: BLE001 - report to planner, never crash node
+            done["error"] = str(exc)
+            self.get_logger().error(f"capture[{index}] failed: {exc}")
+        self._publish_capture_done(done)
+
+    def _publish_capture_done(self, done: dict) -> None:
+        self._capture_done_pub.publish(String(data=json.dumps(done, separators=(",", ":"))))
 
     def _to_image_msg(self, frame: object, timestamp: float, frame_id: str) -> Image:
         image_msg = self._bridge.cv2_to_imgmsg(frame, encoding="bgr8")
