@@ -104,16 +104,25 @@ class UsbCameraCapture:
                 self._latest_frame = CameraFrame(image=frame, capture_time=now)
             self._frame_counter += 1
 
+            # Yield the GIL so the rclpy spin thread can run its publish timer;
+            # without this the tight read loops of both cameras starve it.
+            time.sleep(0.005)
+
     def _ensure_capture(self) -> bool:
         if self._capture is not None and self._capture.isOpened():
             return True
 
-        self._capture = cv2.VideoCapture(self._device)
+        self._capture = cv2.VideoCapture(self._device, cv2.CAP_V4L2)
         if not self._capture.isOpened():
             self._release_capture()
             self._reconnect_count += 1
             return False
 
+        # Force the V4L2 backend (not GStreamer, which intermittently fails the
+        # second stream and triggers reconnects) and uncompressed YUYV. YUYV
+        # avoids the per-frame JPEG decode that would hold the GIL and starve the
+        # publish timer; two 640x480 streams fit USB2 bandwidth at 30 fps.
+        self._capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"YUYV"))
         self._capture.set(cv2.CAP_PROP_FRAME_WIDTH, float(self._width))
         self._capture.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self._height))
         self._capture.set(cv2.CAP_PROP_FPS, float(self._fps))

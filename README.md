@@ -179,6 +179,43 @@ ros2 service call /stop_episode std_srvs/srv/Trigger
 
 停止時に `episode_meta.yaml` が確定します。
 
+## 単発撮影（プランナブリッジ連携）
+
+`/start_episode`〜`/stop_episode` のフリーラン録画とは別に、プランナ側が「ロボットが静止した1点」で index 指定の単発撮影を要求する経路があります。常時 publish や録画とは独立して動きます。
+
+- 受信トピック: `/one_planner_bridge/capture_request` (`std_msgs/String`, JSON)
+- 送信トピック: `/one_planner_bridge/capture_done` (`std_msgs/String`, JSON)
+
+リクエスト JSON:
+
+```json
+{"sample_index": 0, "tag": "grasp", "dir": "/workspace/dataset/policy_captures"}
+```
+
+- `sample_index`（`index` でも可, 必須): 保存ファイル名に使う通し番号
+- `tag`（任意）: 応答にそのまま載るラベル
+- `dir`（任意）: 保存先。省略時は `capture_output_dir`（既定 `<dataset_root>/policy_captures`）
+
+動作: camera0 を `<index:06d>_cam1.<fmt>`、camera1 を `<index:06d>_cam2.<fmt>` として保存し、`capture_done` を返します。撮影は capture スレッドが常時保持する最新フレームを掴むだけなので、`publish_fps` には依存しません。
+
+応答 JSON（成功）:
+
+```json
+{"index":0,"tag":"grasp","stamp_ns":...,"ok":true,
+ "cam1_path":"...","cam2_path":"...","cam0_timestamp":...,"cam1_timestamp":...}
+```
+
+カメラ未取得や書き込み失敗時はノードを落とさず `{"ok": false, "error": "..."}` を返します。
+
+動作確認例（コンテナ内）:
+
+```bash
+source /opt/ros/humble/setup.bash && source /workspace/install/setup.bash
+ros2 topic echo /one_planner_bridge/capture_done &
+ros2 topic pub --once /one_planner_bridge/capture_request std_msgs/msg/String \
+  '{data: "{\"sample_index\":0,\"dir\":\"/workspace/dataset/policy_captures\"}"}'
+```
+
 ## 保存されるデータ
 
 保存先:
@@ -242,6 +279,30 @@ dataset/
 -p camera0_device:=2
 -p camera1_device:=4
 ```
+
+### カメラの by-path 固定
+
+`/dev/videoN` の番号は再起動や抜き差しで入れ替わります。さらに同一型番のカメラ（例: VGA USB Camera 2台）は `by-id` が同じ文字列になり区別できません。このため [compose.yaml](/home/wrs/nagai/cam_ros2/compose.yaml) では **USBポート位置（by-path）** を `/dev/video0`・`/dev/video1` に固定し、ノードへは番号 `0`/`1` を渡しています。
+
+```yaml
+devices:
+  - source: /dev/v4l/by-path/pci-0000:80:14.0-usb-0:4.4:1.0-video-index0
+    target: /dev/video0
+    permissions: rwm
+  - source: /dev/v4l/by-path/pci-0000:80:14.0-usb-0:7.1:1.0-video-index0
+    target: /dev/video1
+    permissions: rwm
+```
+
+別のカメラ／ポートを使う場合は `v4l2-ctl --list-devices` と `ls /dev/v4l/by-path/` で対象の by-path を確認し、`source` を差し替えてください。
+
+### カメラ取り込みの実装メモ
+
+[camera.py](/home/wrs/nagai/cam_ros2/src/dual_camera_dataset/dual_camera_dataset/camera.py) では `cv2.VideoCapture(dev, cv2.CAP_V4L2)` と無圧縮 YUYV を明示しています。
+
+- **V4L2 バックエンド明示**: 既定の GStreamer バックエンドだと2台目のストリームが間欠的に失敗し再接続を繰り返すため
+- **YUYV（無圧縮）**: MJPG はフレームごとの JPEG デコードが GIL を保持し、publish タイマを枯渇させるため。640x480×2台は USB2 帯域に収まり 30fps 取得できる
+- capture ループ末尾の僅かな `sleep` で GIL を解放し、rclpy spin スレッドの publish／撮影要求処理を確実に回している
 
 ノード側で使える主なパラメータ:
 

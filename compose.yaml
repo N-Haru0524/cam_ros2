@@ -5,7 +5,6 @@ services:
       dockerfile: docker/Dockerfile
     container_name: dual_camera_recorder
     network_mode: host
-    privileged: true
     tty: true
     stdin_open: true
     environment:
@@ -15,9 +14,15 @@ services:
     volumes:
       - ./dataset:/workspace/dataset
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    # VGA USB Camera 2台を by-path で固定（video番号は再起動で入れ替わるため）。
+    # USBポート 4.4 -> camera0(/dev/video0), 7.1 -> camera1(/dev/video1)
     devices:
-      - /dev/video0:/dev/video0
-      - /dev/video1:/dev/video1
+      - source: /dev/v4l/by-path/pci-0000:80:14.0-usb-0:4.4:1.0-video-index0
+        target: /dev/video0
+        permissions: rwm
+      - source: /dev/v4l/by-path/pci-0000:80:14.0-usb-0:7.1:1.0-video-index0
+        target: /dev/video1
+        permissions: rwm
     command: >
       /bin/bash -lc
       "source /opt/ros/humble/setup.bash &&
@@ -25,5 +30,5 @@ services:
       ros2 run dual_camera_dataset dual_camera_recorder
       --ros-args
       -p camera0_device:=0
-      -p camera1_device:=6
+      -p camera1_device:=1
       -p dataset_root:=/workspace/dataset"
